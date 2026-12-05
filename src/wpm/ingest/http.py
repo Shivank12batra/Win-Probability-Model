@@ -4,7 +4,8 @@ from __future__ import annotations
 
 import random
 import time
-from typing import Any, Dict, Optional
+from typing import Any, Callable, Dict, Optional
+from urllib.parse import urlsplit
 
 import requests
 
@@ -26,7 +27,9 @@ class HttpClient:
         timeout: int = 25,
         retries: int = 4,
         headers: Optional[Dict[str, str]] = None,
+        signer: Optional[Callable[[str], Dict[str, str]]] = None,
     ) -> None:
+        self.signer = signer
         self.session = requests.Session()
         self.session.headers.update(
             {
@@ -53,7 +56,19 @@ class HttpClient:
         for attempt in range(self.retries):
             self._wait()
             try:
-                response = self.session.get(url, params=params, timeout=self.timeout, **kwargs)
+                prepared = requests.Request("GET", url, params=params).prepare()
+                request_kwargs = dict(kwargs)
+                request_headers = dict(request_kwargs.pop("headers", {}) or {})
+                if self.signer is not None:
+                    parts = urlsplit(prepared.url)
+                    signed_path = parts.path + (f"?{parts.query}" if parts.query else "")
+                    request_headers.update(self.signer(signed_path))
+                response = self.session.get(
+                    prepared.url,
+                    headers=request_headers,
+                    timeout=self.timeout,
+                    **request_kwargs,
+                )
                 if response.status_code in (429, 503):
                     time.sleep(min(60, 5 * (2**attempt)))
                     continue

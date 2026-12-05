@@ -8,6 +8,10 @@ Verified working 2026-11. Treat every field as optional and validate before use.
 
 from __future__ import annotations
 
+import base64
+import hashlib
+import json
+import time
 from typing import Any, Dict, List, Optional
 
 import pandas as pd
@@ -15,6 +19,31 @@ import pandas as pd
 from .http import HttpClient
 
 BASE = "https://www.fotmob.com/api/data"
+
+# FotMob signs every API request with an ``x-mas`` header. The body is the
+# request path, a millisecond timestamp, and two build constants. The signature
+# is the uppercase MD5 of the JSON body concatenated with a secret baked into
+# the current production bundle. If FotMob redeploys, refresh these three
+# constants from the site's JS (search the chunks for ``x-mas``).
+_FOTMOB_SECRET = "7904890c1fc8d1be61e1f96b5de3c1c1516c8195448754e907086f5d4b5e10f4"
+_FOTMOB_FOO = "production:2e6209295465638759b4e7bdbf103653b78d919c"
+_FOTMOB_BUILD = "1796219728594"
+
+
+def _fotmob_sign(path: str) -> Dict[str, str]:
+    """Return the ``x-mas`` header for one request path (including query)."""
+    body = {
+        "url": path,
+        "code": int(time.time() * 1000),
+        "foo": _FOTMOB_FOO,
+        "buildTime": _FOTMOB_BUILD,
+    }
+    payload = json.dumps(body, separators=(",", ":"))
+    signature = hashlib.md5((payload + _FOTMOB_SECRET).encode()).hexdigest().upper()
+    token = base64.b64encode(
+        json.dumps({"body": body, "signature": signature}, separators=(",", ":")).encode()
+    ).decode()
+    return {"x-mas": token}
 
 TOP_FIVE_HINTS = (
     "Premier League",
@@ -31,6 +60,7 @@ class FotMob:
         self.client = client or HttpClient(
             min_interval=min_interval,
             headers={"Referer": "https://www.fotmob.com/", "Accept": "application/json"},
+            signer=_fotmob_sign,
         )
 
     # ------------------------------------------------------------------ fixtures

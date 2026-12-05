@@ -33,10 +33,23 @@ def _shot_time(shots: pd.DataFrame) -> pd.Series:
 
 
 def final_whistle(events: pd.DataFrame, window: int = 5, default: int = 95) -> int:
-    """Last event time, rounded up to the next window boundary."""
+    """Last meaningful event time, rounded up to the next window boundary.
+
+    Substitutions are excluded: FotMob sometimes stores a shirt number in
+    ``overloadTime`` for a substitution, which would otherwise push the horizon
+    past 120 minutes. Goals, cards and added-time events track the clock
+    reliably.
+    """
     if events.empty:
         return default
-    last = float(_event_time(events).max())
+    meaningful = events[events["type"].isin(GOAL_TYPES | {"Card", "AddedTime"})]
+    if meaningful.empty:
+        return default
+    last = float(_event_time(meaningful).max())
+    # A completed match always reaches at least 90 minutes. If the last
+    # meaningful event is at or before 90, use the default stoppage horizon.
+    if last <= 90:
+        return max(default, int(math.ceil(last / window) * window))
     return int(math.ceil(last / window) * window)
 
 
@@ -77,6 +90,12 @@ def build_windows(
     cards = events[events["type"] == "Card"]
     reds = cards[cards["card"].isin(RED_CARD_TYPES)]
     yellows = cards[cards["card"] == "Yellow"]
+    subs = events[events["type"] == "Substitution"]
+
+    half_goals = goals[goals["t"] <= 45]
+    half_home = int((half_goals["is_home"] == True).sum())  # noqa: E712
+    half_away = int((half_goals["is_home"] == False).sum())  # noqa: E712
+    half_diff_home = half_home - half_away
 
     rows = []
     for start in range(0, horizon, window):
@@ -97,6 +116,22 @@ def build_windows(
         xg_home = float(shots[(shots["teamId"] == home_id) & (shots["t"] <= start)]["xg"].sum())
         xg_away = float(shots[(shots["teamId"] == away_id) & (shots["t"] <= start)]["xg"].sum())
 
+        shots_home = int((shots[(shots["teamId"] == home_id) & (shots["t"] <= start)].shape[0]))
+        shots_away = int((shots[(shots["teamId"] == away_id) & (shots["t"] <= start)].shape[0]))
+
+        subs_home = int((subs[subs["t"] <= start]["is_home"] == True).sum())  # noqa: E712
+        subs_away = int((subs[subs["t"] <= start]["is_home"] == False).sum())  # noqa: E712
+
+        reds_before = reds[reds["t"] <= start]
+        red_minutes_elapsed = (
+            float(start - reds_before["t"].min()) if not reds_before.empty else float("nan")
+        )
+
+        if goals_before.empty:
+            time_since_last_goal = float(start)
+        else:
+            time_since_last_goal = float(start - goals_before["t"].max())
+
         for is_home in (True, False):
             team = home if is_home else away
             opponent = away if is_home else home
@@ -109,14 +144,36 @@ def build_windows(
                     "team": team,
                     "opponent": opponent,
                     "is_home": is_home,
+                    "minute": start,
+                    "period": 1 if start < 45 else 2,
                     "minutes_remaining": horizon - start,
+                    "effective_minutes_left": horizon - start,
                     "score_diff": (score_home - score_away) if is_home else (score_away - score_home),
                     "total_goals": score_home + score_away,
+                    "goals_for": score_home if is_home else score_away,
+                    "goals_against": score_away if is_home else score_home,
+                    "half_time_score_diff": (
+                        (half_diff_home if is_home else -half_diff_home)
+                        if start >= 45
+                        else float("nan")
+                    ),
+                    "time_since_last_goal": time_since_last_goal,
                     "red_diff": (red_home - red_away) if is_home else (red_away - red_home),
+                    "red_minutes_elapsed": red_minutes_elapsed,
                     "yellow_diff": (yellow_home - yellow_away) if is_home else (yellow_away - yellow_home),
+                    "subs_made_diff": (
+                        (subs_home - subs_away) if is_home else (subs_away - subs_home)
+                    ),
                     "xg_for": round(xg_home if is_home else xg_away, 4),
                     "xg_against": round(xg_away if is_home else xg_home, 4),
                     "xg_diff": round((xg_home - xg_away) if is_home else (xg_away - xg_home), 4),
+                    "xg_overperformance": round(
+                        (score_home if is_home else score_away)
+                        - (xg_home if is_home else xg_away),
+                        4,
+                    ),
+                    "shots_for": shots_home if is_home else shots_away,
+                    "shots_against": shots_away if is_home else shots_home,
                     "target_goals": target_home if is_home else target_away,
                 }
             )

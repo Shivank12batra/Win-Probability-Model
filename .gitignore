@@ -20,3 +20,6 @@ venv/
 
 # os
 .DS_Store
+
+# logs
+logs/

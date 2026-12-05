@@ -14,7 +14,7 @@ archive).
 
 | Source | What it gives | Coverage | Access | Verified status |
 |---|---|---|---|---|
-| **FotMob** (internal JSON) | Fixtures, live clock, score, **live xG**, **shot map with per-shot xG + minute**, momentum, events, lineups | Top 5 + Europe; shot maps from **2020/21** | `fotmob.com/api/data/*` | ✅ 200 |
+| **FotMob** (internal JSON) | Fixtures, live clock, score, **live xG**, **shot map with per-shot xG + minute**, momentum, events, lineups | Top 5 + Europe; shot maps from **2020/21** | `fotmob.com/api/data/*` | ✅ 200 with signed `x-mas` header |
 | **ESPN** (hidden API) | Live score, clock, cards, possession/shots, **shot coordinates** in commentary, pre-match odds | Top 5 + Europe | `site.api.espn.com/apis/site/v2/sports/soccer/*` | ✅ 200 |
 | **football-data.co.uk** | Results + closing odds | 1993/94 → 2025/26, top 5 | Static CSVs | ✅ 200 |
 | **Reep** | Cross-provider ID register (matches, teams, players) | 1.5M matches; ~900k FotMob/WhoScored bridges | DuckDB/Parquet, CC0 | ✅ tested |
@@ -25,6 +25,19 @@ archive).
 | **SofaScore** | Live stats | Broad | Undocumented API | ❌ 403 |
 | **ClubElo API** | Elo ratings | Long history | `api.clubelo.com` | ❌ not responding |
 | **FBref** | Advanced stats | Historical | Scraping | ⚠️ lost Opta licence Jan 2026; archive only |
+
+### FotMob request signing (2026-12-03)
+
+Unsigned calls to `/api/data/*` now return **401**. Every request must carry an
+`x-mas` header: a Base64-encoded JSON object containing the request path, a
+millisecond timestamp, two build constants (`foo`, `buildTime`), and an
+uppercase MD5 signature over the JSON body plus a secret from the production
+bundle.
+
+Implemented in [`src/wpm/ingest/fotmob.py`](../src/wpm/ingest/fotmob.py)
+(`_fotmob_sign`) and wired into `HttpClient` through a `signer` hook. If calls
+start returning 401 after a FotMob redeploy, refresh the three constants from
+the `_next/static/chunks/*.js` bundles (search for `x-mas`).
 
 ---
 

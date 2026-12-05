@@ -29,6 +29,7 @@ and a 380-match season backfill are in place. See [`docs/ROADMAP.md`](docs/ROADM
 
 | Document | Contents |
 |---|---|
+| [`docs/METHODOLOGY.md`](docs/METHODOLOGY.md) | Problem framing, target, learner, projection, splits, metrics, decision log |
 | [`docs/FEATURES.md`](docs/FEATURES.md) | Every feature, definition, window, leakage rule, ablation plan |
 | [`docs/FEATURE_AVAILABILITY.md`](docs/FEATURE_AVAILABILITY.md) | What FotMob can and cannot supply, by feature |
 | [`docs/DATA_SOURCES.md`](docs/DATA_SOURCES.md) | What works in 2026, coverage, rate limits, backfill plan |

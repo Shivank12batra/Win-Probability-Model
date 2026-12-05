@@ -1,6 +1,6 @@
 # Feature specification
 
-**Status:** draft v0.1 · **Last updated:** 2026-11-26
+**Status:** draft v0.1 · **Last updated:** 2026-12-03
 **Scope:** in-play win/draw/loss probabilities, top five European leagues.
 
 This document is the single source of truth for what the model sees. Every
@@ -65,8 +65,12 @@ P(home win) = Σ_{h > a} P_H(h) · P_A(a)
 P(draw)     = Σ_k        P_H(k) · P_A(k)
 ```
 
-Exact, microseconds, no Monte Carlo. Simulation is used only to propagate
-uncertainty in stoppage time and strength estimates.
+Exact, microseconds, no Monte Carlo. Two projection modes are under evaluation
+(see [`METHODOLOGY.md`](METHODOLOGY.md) §4): a **frozen** rate projected across
+the remainder, and a **recursive** rate re-predicted each block from the
+simulated score. The recursive mode is still exact — backward induction over
+(block, score difference), not sampling. Monte Carlo is reserved for uncertainty
+in stoppage time and strength estimates.
 
 ### 1.4 Leakage rules
 
@@ -109,6 +113,127 @@ That is the weakest part of its setup and the easiest to improve.
 
 ## 3. Feature groups
 
+### 3.0 Final v1 feature list
+
+**Locked 2026-12-05.** The primary model uses **18 features**. Everything else
+is an explicit ablation, a benchmark, or deferred. The model is trained with
+the full set from the start; there is no staged state-then-evidence build.
+State-only is a comparator, not the first production step.
+
+**Market odds are the only external benchmark, not a model feature.** The
+pre-xG ratings are built but deliberately held out of v1; they are a later
+addition, not a benchmark. This keeps the primary model independent of the
+market and measures what the in-play evidence adds on its own.
+
+| # | Feature | Group | Why it is in |
+|---|---|---|---|
+| 1 | `minute` | state | Match phase |
+| 2 | `score_diff` | state | The backbone: current margin |
+| 3 | `total_goals` | state | How open the match has been |
+| 4 | `is_home` | state | Home advantage |
+| 5 | `red_diff` | state | Man advantage |
+| 6 | `elo_diff` | prior | Pre-match strength margin |
+| 7 | `elo_mean` | prior | Absolute strength level, affects total goals |
+| 8 | `xg_for` | evidence | Cumulative in-match xG |
+| 9 | `xg_against` | evidence | Cumulative xG conceded |
+| 10 | `xg_window` | evidence | xG in the trailing 10 minutes |
+| 11 | `shots_for` | evidence | Shot volume |
+| 12 | `shots_against` | evidence | Shot volume conceded |
+| 13 | `league_id` | context | League baseline |
+| 14 | `score_diff × minutes_remaining` | interaction | A lead is worth more as time runs out |
+| 15 | `elo_diff × fraction_elapsed` | interaction | The prior fades as evidence arrives |
+| 16 | `red_diff × minutes_remaining` | interaction | A red card matters for as long as it is played |
+| 17 | `(xg_for − xg_against) × fraction_elapsed` | interaction | In-match evidence takes over late |
+| 18 | `is_home × score_diff` | interaction | Home teams behave differently with a lead |
+
+`minutes_remaining` (including stoppage time) is an **exposure offset**, not a
+standalone learned feature. It scales the 5-minute rate at inference and enters
+the two interactions above.
+
+**Elo is two features, not three.** `elo_diff` is the strength margin;
+`elo_mean` is the absolute level, which affects total goals. The raw home/away
+levels are not included separately because they are collinear with the pair.
+
+**`score_diff` plus `total_goals`, not `goals_for`/`goals_against`.** The pair
+fully determines the two goal counts, and it separates the margin from how open
+the game is. `1–0` and `4–3` have the same margin but different totals. The
+dataset keeps `goals_for`/`goals_against` for bookkeeping, not as model inputs.
+
+**`xg_diff` is not a standalone feature.** `xg_for` and `xg_against` are the
+raw evidence; their difference enters only through the interaction. This avoids
+three collinear columns.
+
+**Prior vs evidence is about time, not the metric.** Elo is a prior: it is
+known before kickoff. `xg_for`, `xg_against` and `xg_window` are evidence: they
+are built from this match. Goals work the same way — historical scoring is a
+prior, the current score is state, the next five minutes are the target.
+
+**Elo is the only prior in the core model.** The market and pre-xG ratings are
+benchmarked separately. They are not fed to the primary model in v1, so the
+in-play evidence has to stand on its own.
+
+#### Cold start and shrinkage (deferred pre-xG)
+
+The rolling xG ratings use **up to** the last 10 matches; they do not require
+10. The estimate is shrunk toward a prior:
+
+```
+w = n / (n + k)                  k ≈ 3–5, tuned on validation
+rating = w · observed + (1 − w) · prior
+```
+
+- `n` is the number of prior matches available, capped at 10.
+- `prior` is the league mean, or the team's previous-season rating after
+  regression.
+- `n = 0` → the rating is the prior.
+- `n = 3`, `k = 3` → 50% observed, 50% prior.
+- `n = 10`, `k = 3` → 77% observed, 23% prior.
+
+At a season boundary, regress each rating 25% toward the league mean, matching
+the Elo treatment. Promoted teams start at the league mean. For 2020/21, where
+no FotMob xG exists before the season, the team prior comes from 2019/20 goals
+scaled to the league's xG level.
+
+`pre_xg_matches` is exposed to the model so it can discount the rating when the
+sample is small and lean on Elo and the market instead.
+
+All priors and league means use only matches before the current kickoff. The
+2020/21 prior uses 2019/20 goals; it never uses the season being predicted.
+This section is retained for the later pre-xG benchmark; the v1 core does not
+use these ratings.
+
+#### Tested as ablations, not core
+
+v1 tests only two:
+
+- `time_since_last_goal`
+- `half_time_score_diff`
+
+A **kitchen-sink comparator** also runs with all of `red_minutes_elapsed`,
+`subs_made_diff`, `xg_overperformance`, `elo_uncertainty`,
+`matches_played_season`, `promoted`, `season_phase`, `yellow_diff` included.
+If it beats the core, we revisit the list.
+
+#### Benchmark and internal comparisons
+
+**Benchmark:** market-only (closing odds). It is the external bar.
+
+**Internal comparisons:** state-only (no Elo or evidence), kitchen sink (extra
+features), direct classifier, ASA ratio target, frozen vs recursive.
+
+**Holdout:** the pre-xG ratings are built but excluded from v1.
+
+#### Deferred or excluded
+
+| Feature | Why |
+|---|---|
+| Market odds (`market_p_*`) | External benchmark only |
+| Pre-xG ratings (`pre_xg_*`) | Built but held out of v1 |
+| `momentum_10` | Only from 2023; proprietary black box |
+| `final_third_entries` | Needs WhoScored; v3 |
+| Lineups / unavailable players | v2 |
+| Possession, passes, corners | Whole-match only; would leak |
+
 ### G1 — Match state
 
 | Feature | Definition | Window | Tier |
@@ -142,7 +267,7 @@ scales the window rate into a remaining-match rate.
 | `elo_home`, `elo_away` | Raw ratings | pre-match | 1 |
 | `elo_uncertainty` | Rating deviation or `1/sqrt(matches_played)` | pre-match | 2 |
 | `market_p_home/draw/away` | Implied probabilities from closing odds, de-vigged | pre-match | 1 |
-| `xg_attack`, `xg_defence` | Opponent-adjusted rolling xG ratings | pre-match | 2 |
+| `pre_xg_attack`, `pre_xg_defence` | Opponent-adjusted rolling xG ratings from prior matches only | pre-match | 2 |
 | `matches_played_season` | Reliability of the strength estimate | pre-match | 2 |
 | `promoted` | No top-five history this season | pre-match | 3 |
 
