@@ -1,0 +1,121 @@
+<!DOCTYPE html>
+<html><head><meta charset="utf-8"><title>Win probability model: where it stands</title>
+<style>
+  .r { font-family: var(--font-sans); color: var(--foreground); line-height: 1.45; font-size: 14px; }
+  h2 { font-size: 15px; margin: 26px 0 8px; }
+  .sub { color: var(--muted-foreground); font-size: 12.5px; margin: 0 0 10px; }
+  .tiles { display: grid; grid-template-columns: repeat(auto-fit, minmax(160px, 1fr)); gap: 10px; }
+  .tile { background: var(--card); border: 1px solid var(--border); border-radius: var(--radius); padding: 12px 14px; }
+  .tile .k { font-size: 12px; color: var(--muted-foreground); }
+  .tile .v { font-size: 24px; font-weight: 600; font-variant-numeric: tabular-nums; margin: 2px 0; }
+  .tile .n { font-size: 12px; color: var(--muted-foreground); }
+  table { border-collapse: collapse; width: 100%; font-size: 13px; }
+  th, td { text-align: left; padding: 6px 8px; border-bottom: 1px solid var(--border); vertical-align: top; }
+  th { color: var(--muted-foreground); font-weight: 500; font-size: 12px; }
+  td.num { font-variant-numeric: tabular-nums; white-space: nowrap; }
+  .tag { display: inline-block; font-size: 11.5px; padding: 1px 7px; border-radius: 999px; border: 1px solid var(--border); white-space: nowrap; }
+  .ok { color: var(--success); border-color: var(--success); }
+  .no { color: var(--muted-foreground); }
+  .warn { color: var(--warning); border-color: var(--warning); }
+  .chart { background: var(--card); border: 1px solid var(--border); border-radius: var(--radius); padding: 14px 16px; }
+  svg text { fill: var(--foreground); font-family: var(--font-sans); }
+  svg .muted { fill: var(--muted-foreground); }
+  .bar { fill: var(--chart-1); }
+  .bar:hover { opacity: .8; }
+  ol { margin: 4px 0 0 18px; padding: 0; } li { margin: 4px 0; }
+</style></head>
+<body><div class="r">
+
+<div class="tiles">
+  <div class="tile"><div class="k">In-play accuracy (RPS, lower is better)</div><div class="v">0.1429</div><div class="n">5,252 test matches, every 5 min, 2023/24 to 2025/26</div></div>
+  <div class="tile"><div class="k">At kickoff: model vs betting market</div><div class="v">0.1993 <span style="font-size:15px;color:var(--muted-foreground)">vs 0.1926</span></div><div class="n">Market still better pre-match; odds never used as input</div></div>
+  <div class="tile"><div class="k">Late "95%+ sure" calls (from 70')</div><div class="v">98.6%</div><div class="n">came true; average confidence 98.7% (n = 6,923)</div></div>
+  <div class="tile"><div class="k">Draws: predicted vs actual</div><div class="v">24.4% <span style="font-size:15px;color:var(--muted-foreground)">vs 25.6%</span></div><div class="n">The one known bias left</div></div>
+</div>
+
+<h2>The model</h2>
+<p class="sub" style="color:var(--foreground)">Every 5 minutes it predicts how many goals each team scores in the next window, from the minute, score, red cards, home side and a tuned pre-match team rating. It then plays the rest of the match forward window by window, re-asking after every simulated goal (the "recursive" projection), which turns those rates into home / draw / away chances and a full scoreline distribution.</p>
+
+<h2>What actually moved accuracy</h2>
+<p class="sub">Improvement in pooled RPS from each adopted step (all with 95% intervals entirely below zero).</p>
+<div class="chart">
+<svg width="100%" height="190" viewBox="0 0 680 190" role="img" aria-label="Improvement per adopted step">
+  <g font-size="12.5">
+    <text x="0" y="30">Pre-match team rating (Elo)</text>
+    <rect class="bar" x="230" y="17" width="380" height="20" rx="4"><title>Elo vs game state only: -0.01335 [-0.01507, -0.01166]</title></rect>
+    <text x="616" y="31" font-variant-numeric="tabular-nums">-0.0134</text>
+
+    <text x="0" y="72">Tuned rating (per-league home edge)</text>
+    <rect class="bar" x="230" y="59" width="20.2" height="20" rx="4"><title>Tuned Elo vs Elo: -0.00071 [-0.00122, -0.00024]</title></rect>
+    <text x="256" y="73">-0.0007</text>
+
+    <text x="0" y="114">Goals per minute (exposure offset)</text>
+    <rect class="bar" x="230" y="101" width="14.5" height="20" rx="4"><title>Offset vs none: -0.00051 [-0.00078, -0.00024]</title></rect>
+    <text x="250" y="115">-0.0005</text>
+
+    <text x="0" y="156">Recursive projection</text>
+    <rect class="bar" x="230" y="143" width="4" height="20" rx="2"><title>Recursive vs frozen: -0.00014 [-0.00023, -0.00004]</title></rect>
+    <text x="240" y="157">-0.0001 (mostly level / red-card games)</text>
+  </g>
+  <line x1="230" y1="8" x2="230" y2="172" stroke="var(--border)"/>
+</svg>
+</div>
+
+<h2>How sure it gets as the match goes on</h2>
+<p class="sub">Champion RPS by phase: errors shrink as the result firms up.</p>
+<div class="chart">
+<svg width="100%" height="170" viewBox="0 0 680 170" role="img" aria-label="RPS by match phase">
+  <g font-size="12">
+  <line x1="40" y1="140" x2="670" y2="140" stroke="var(--border)"/>
+  <text class="muted" x="0" y="144">0</text><text class="muted" x="0" y="44">0.20</text>
+  <line x1="40" y1="40" x2="670" y2="40" stroke="var(--border)" stroke-dasharray="2 4"/>
+  </g>
+  <g font-size="12" text-anchor="middle">
+  <rect class="bar" x="62" y="42" width="64" height="98" rx="4"><title>00-15: 0.1960</title></rect><text x="94" y="36">0.196</text><text class="muted" x="94" y="158">0-15'</text>
+  <rect class="bar" x="167" y="48.4" width="64" height="91.6" rx="4"><title>15-30: 0.1832</title></rect><text x="199" y="42">0.183</text><text class="muted" x="199" y="158">15-30'</text>
+  <rect class="bar" x="272" y="57.7" width="64" height="82.3" rx="4"><title>30-45+: 0.1647</title></rect><text x="304" y="51">0.165</text><text class="muted" x="304" y="158">30-45+'</text>
+  <rect class="bar" x="377" y="68" width="64" height="72" rx="4"><title>45-60: 0.1440</title></rect><text x="409" y="62">0.144</text><text class="muted" x="409" y="158">45-60'</text>
+  <rect class="bar" x="482" y="82.2" width="64" height="57.8" rx="4"><title>60-75: 0.1157</title></rect><text x="514" y="76">0.116</text><text class="muted" x="514" y="158">60-75'</text>
+  <rect class="bar" x="587" y="104.7" width="64" height="35.3" rx="4"><title>75-90+: 0.0706</title></rect><text x="619" y="98">0.071</text><text class="muted" x="619" y="158">75-90+'</text>
+  </g>
+</svg>
+</div>
+
+<h2>Tested and not adopted</h2>
+<p class="sub">Change in RPS vs the model of the day (negative = better). Adopt only if the whole interval is below zero.</p>
+<table>
+<tr><th>Idea</th><th>Change [95% interval]</th><th>Verdict</th></tr>
+<tr><td>xT, each team starting at its expected pace (best in-game data)</td><td class="num">-0.00046 [-0.00102, +0.00009]</td><td><span class="tag warn">close, not proven</span></td></tr>
+<tr><td>xG, same treatment</td><td class="num">-0.00014 [-0.00056, +0.00029]</td><td><span class="tag no">no difference</span></td></tr>
+<tr><td>xG / shot rates, original version</td><td class="num">-0.00020 [-0.00079, +0.00038]</td><td><span class="tag no">no difference</span></td></tr>
+<tr><td>Dixon-Coles expected goals on top of rating</td><td class="num">-0.00011 [-0.00048, +0.00026]</td><td><span class="tag no">no difference</span></td></tr>
+<tr><td>League indicator</td><td class="num">+0.00007 [-0.00005, +0.00019]</td><td><span class="tag no">no difference</span></td></tr>
+<tr><td>Hand-made interaction columns (with recursion)</td><td class="num">-0.00004 [-0.00015, +0.00006]</td><td><span class="tag no">no difference</span></td></tr>
+<tr><td>Refit on the most recent season too</td><td class="num">+0.00094 [+0.00045, +0.00148]</td><td><span class="tag no">worse</span></td></tr>
+<tr><td>Rescale goal rates to the recent season</td><td class="num">+0.00013 [+0.00008, +0.00019]</td><td><span class="tag no">worse</span></td></tr>
+<tr><td>Other structures: direct W/D/L classifier, remaining-time target</td><td class="num">worse than window model</td><td><span class="tag no">worse</span></td></tr>
+</table>
+<p class="sub" style="margin-top:8px">xT is still useful for flow: it predicts the next goals better than both no in-game data and xG (next-goal error 0.3682 vs 0.3689 and 0.3684); its edge over xG on the very next window is statistically clear.</p>
+
+<h2>Sanity sweep</h2>
+<table>
+<tr><th>Check</th><th>Result</th></tr>
+<tr><td>Data integrity: 10,728 matches, 40 rows each, scores, targets and results agree</td><td><span class="tag ok">clean</span></td></tr>
+<tr><td>Leakage: pre-match ratings, stoppage expectations, minutes remaining, xT prior, sealed 2026/27</td><td><span class="tag ok">clean</span></td></tr>
+<tr><td>Training: walk-forward folds, early stopping on validation only, mirror symmetry</td><td><span class="tag ok">clean</span></td></tr>
+<tr><td>Bugs found and fixed: frozen in-game inputs, 0.75x kickoff rate, sealed season read before filtering</td><td><span class="tag ok">fixed</span></td></tr>
+<tr><td>Goals over-predicted by about 3.7% on newer seasons (drift)</td><td><span class="tag warn">known, no fix helped</span></td></tr>
+<tr><td>Draws 1.2 points too low, survives drift correction, so structural</td><td><span class="tag warn">open</span></td></tr>
+<tr><td>616 rows say exactly 0% in hopeless late positions</td><td><span class="tag warn">floor at serving</span></td></tr>
+</table>
+
+<h2>What is left</h2>
+<ol>
+  <li><b>Draw correction</b>: a Dixon-Coles style low-score adjustment, pre-registered, fitted on the validation season.</li>
+  <li><b>Flow outputs</b>: score who-scores-next, goals remaining and exact scoreline as their own targets; judge xT there.</li>
+  <li><b>Pre-match prior</b>: the biggest gap left (kickoff 0.1993 vs market 0.1926); better ratings or squad/lineup info.</li>
+  <li><b>Housekeeping</b>: drop the redundant <code>goals_for</code> column; probability floor for serving.</li>
+  <li><b>Sealed-season confirmation</b>: score the final champion once on 2026/27 after the season ends.</li>
+  <li><b>Live shadow mode</b>: deferred by you until everything is final.</li>
+</ol>
+</div></body></html>

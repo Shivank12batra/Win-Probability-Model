@@ -21,10 +21,10 @@ import pandas as pd
 from .config import DATA_DIR, ROOT, ensure_dir
 from .eval.metrics import summarise
 from .features.market import add_market_probabilities, outcome_index
+from .features import clock
 from .features.windows import add_windowed_xg, build_windows
 from .ingest.football_data import DIVISIONS, FootballData
 from .ingest.fotmob import FotMob
-from .ingest.statsbomb import StatsBomb
 from .ratings.elo import (
     add_elo_probabilities,
     build_elo,
@@ -235,25 +235,13 @@ def cmd_build_windows(args: argparse.Namespace) -> None:
         window=args.window,
         league=meta["league"],
         match_id=meta["match_id"],
+        announced_added=client.announced_added(events),
+        season=clock.SERVING_SEASON,
     )
     frame = add_windowed_xg(frame, shots, meta["home_id"], meta["away_id"], window=10)
     out = Path(args.out) if args.out else DATA_DIR / "processed" / f"windows_{args.id}.csv"
     _write(frame, out)
     print(frame.head(6).to_string(index=False))
-
-
-def cmd_sb_competitions(args: argparse.Namespace) -> None:
-    client = StatsBomb()
-    frame = client.competitions()
-    out = Path(args.out) if args.out else DATA_DIR / "raw" / "statsbomb" / "competitions.csv"
-    _write(frame, out)
-
-
-def cmd_sb_season(args: argparse.Namespace) -> None:
-    client = StatsBomb()
-    out_dir = Path(args.out) if args.out else DATA_DIR / "raw" / "statsbomb" / f"{args.comp}_{args.season}"
-    written = client.download_season(args.comp, args.season, out_dir, limit=args.limit)
-    print(f"downloaded {written} match event files -> {out_dir}")
 
 
 def build_parser() -> argparse.ArgumentParser:
@@ -301,17 +289,6 @@ def build_parser() -> argparse.ArgumentParser:
     p.add_argument("--window", type=int, default=5)
     p.add_argument("--out")
     p.set_defaults(func=cmd_build_windows)
-
-    p = sub.add_parser("sb-competitions", help="list StatsBomb open competitions")
-    p.add_argument("--out")
-    p.set_defaults(func=cmd_sb_competitions)
-
-    p = sub.add_parser("sb-season", help="download StatsBomb event data for a season")
-    p.add_argument("--comp", type=int, required=True)
-    p.add_argument("--season", type=int, required=True)
-    p.add_argument("--limit", type=int, default=None)
-    p.add_argument("--out")
-    p.set_defaults(func=cmd_sb_season)
 
     return parser
 

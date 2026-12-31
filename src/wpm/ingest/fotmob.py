@@ -152,6 +152,7 @@ class FotMob:
             "isOnTarget",
             "isBlocked",
             "isFromInsideBox",
+            "isOwnGoal",
             "period",
         ]
         if not shots:
@@ -169,10 +170,14 @@ class FotMob:
         events = (
             (details.get("content", {}) or {}).get("matchFacts", {}).get("events", {}) or {}
         ).get("events", []) or []
+        on_pitch = _on_pitch_at_card(details, events)
         rows: List[Dict[str, Any]] = []
-        for event in events:
+        for index, event in enumerate(events):
             rows.append(
                 {
+                    # False for a card shown to a manager, an unused substitute or a
+                    # player already taken off: the team keeps all its players.
+                    "on_pitch": on_pitch.get(index, True),
                     "event_id": event.get("eventId"),
                     "type": event.get("type"),
                     "minute": event.get("time"),
@@ -182,9 +187,26 @@ class FotMob:
                     "card": event.get("card"),
                     "home_score": event.get("homeScore"),
                     "away_score": event.get("awayScore"),
+                    # Announced added minutes (AddedTime events) and the half
+                    # marker (Half events: HT/FT). Needed for the period-aware
+                    # clock; kept as columns so older callers are unaffected.
+                    "minutes_added_input": event.get("minutesAddedInput"),
+                    "half_str_short": event.get("halfStrShort"),
                 }
             )
         return pd.DataFrame(rows)
+
+    def announced_added(self, events: pd.DataFrame) -> Dict[int, Optional[float]]:
+        """Announced added minutes per half: ``{1: minutes_or_None, 2: ...}``."""
+        from ..features.clock import announced_added_from_events
+
+        return announced_added_from_events(events)
+
+    def announced_added_from_details(
+        self, details: Dict[str, Any]
+    ) -> Dict[int, Optional[float]]:
+        """Announced added minutes per half, straight from a detail payload."""
+        return self.announced_added(self.events_from_details(details))
 
     def live_xg(self, match_id: int) -> Dict[str, Optional[float]]:
         """Current side-by-side xG from the live stats block."""
@@ -200,6 +222,29 @@ class FotMob:
                         out["home_xg"] = _to_float(values[0])
                         out["away_xg"] = _to_float(values[1])
         return out
+
+
+def _on_pitch_at_card(details: Dict[str, Any], events: List[Dict[str, Any]]) -> Dict[int, bool]:
+    """Card event index -> was that person playing? Empty without a line-up."""
+    lineup = (details.get("content", {}) or {}).get("lineup") or {}
+    playing = {
+        str(player.get("id"))
+        for side in ("homeTeam", "awayTeam")
+        for player in (lineup.get(side) or {}).get("starters") or []
+    }
+    if not playing:
+        return {}
+    result: Dict[int, bool] = {}
+    order = sorted(range(len(events)), key=lambda i: (events[i].get("time") or 0, events[i].get("overloadTime") or 0, i))
+    for i in order:
+        event = events[i]
+        if event.get("type") == "Substitution":
+            for player in event.get("swap") or []:
+                playing ^= {str(player.get("id"))}
+        elif event.get("type") == "Card":
+            person = event.get("playerId") or (event.get("player") or {}).get("id")
+            result[i] = str(person) in playing
+    return result
 
 
 def _to_float(value: Any) -> Optional[float]:

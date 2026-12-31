@@ -55,7 +55,7 @@ def main() -> None:
                count(DISTINCT match_id) AS matches,
                count(*) * 1.0 / count(DISTINCT match_id) AS rows_per_match,
                min(window_start) AS first_window,
-               max(window_end) AS last_window,
+               max(minute) AS last_window,
                sum(CASE WHEN CAST(is_home AS BOOLEAN) AND red_diff <> 0 THEN 1 ELSE 0 END) AS home_red_windows
         FROM w
         """
@@ -64,7 +64,7 @@ def main() -> None:
     duplicates = con.execute(
         """
         SELECT count(*) FROM (
-          SELECT match_id, team, window_start, count(*) c
+          SELECT match_id, team, window_index, count(*) c
           FROM w GROUP BY 1,2,3 HAVING c > 1
         )
         """

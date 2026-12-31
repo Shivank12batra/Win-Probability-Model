@@ -18,7 +18,8 @@ from pathlib import Path
 
 import pandas as pd
 
-from wpm.features.windows import add_windowed_xg, build_windows, final_whistle
+from wpm.features.clock import has_extra_time
+from wpm.features.windows import add_windowed_xg, build_windows
 from wpm.ingest.fotmob import FotMob
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -70,7 +71,7 @@ def main() -> None:
     print(f"selection: {len(selection)} matches", flush=True)
 
     client = FotMob(min_interval=args.min_interval)
-    ok = skipped = failed = 0
+    ok = skipped = failed = extra_time = 0
     buffer = []
 
     for index, row in enumerate(selection.itertuples(index=False), start=1):
@@ -91,6 +92,9 @@ def main() -> None:
             shots = client.shots_from_details(details)
             events = client.events_from_details(details)
             meta = client.meta_from_details(details)
+            if has_extra_time(events, shots):
+                extra_time += 1
+                continue
 
             windows = build_windows(
                 home=meta["home"] or row.home,
@@ -100,9 +104,10 @@ def main() -> None:
                 events=events,
                 shots=shots,
                 window=5,
-                end_minute=final_whistle(events),
                 league=meta["league"] or row.league,
                 match_id=match_id,
+                announced_added=client.announced_added(events),
+                season=int(row.season),
             )
             if windows.empty:
                 raise RuntimeError("no windows produced")
@@ -147,12 +152,15 @@ def main() -> None:
             flush(buffer)
             buffer = []
             print(
-                f"[{index}/{len(selection)}] ok={ok} skipped={skipped} failed={failed}",
+                f"[{index}/{len(selection)}] ok={ok} skipped={skipped} "
+                f"extra_time={extra_time} failed={failed}",
                 flush=True,
             )
 
     flush(buffer)
-    print(f"done: ok={ok} skipped={skipped} failed={failed}")
+    print(
+        f"done: ok={ok} skipped={skipped} extra_time={extra_time} failed={failed}"
+    )
 
 
 if __name__ == "__main__":

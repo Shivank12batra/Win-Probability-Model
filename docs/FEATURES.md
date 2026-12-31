@@ -150,6 +150,15 @@ market and measures what the in-play evidence adds on its own.
 standalone learned feature. It scales the 5-minute rate at inference and enters
 the two interactions above.
 
+**Time interactions are centered in the code.** The table writes
+`score_diff × minutes_remaining`; the implementation uses
+`score_diff × (minutes_remaining − 50)`. The same applies to `red_diff`,
+`elo_diff` and `xg_diff`. Without centering, the interaction correlates with
+the main feature at 0.88–0.98 and mostly rescales it. The uncentered form is
+kept as a sensitivity check: it scored 0.1447 vs 0.1455 for the centered form
+on the 2025/26 holdout, so the difference is small and the walk-forward must
+decide.
+
 **Elo is two features, not three.** `elo_diff` is the strength margin;
 `elo_mean` is the absolute level, which affects total goals. The raw home/away
 levels are not included separately because they are collinear with the pair.

@@ -16,26 +16,11 @@ with three structural changes:
 
 ## Status
 
-**Phase 0 complete; pre-match prior complete; match identity solved; in-play
-pipeline validated.** Repository, verified sources, ingestion clients, training-row
-builder, running Elo, market prior, Reep coverage, a 200-match FotMob validation
-and a 380-match season backfill are in place. See [`docs/ROADMAP.md`](docs/ROADMAP.md),
-[`reports/prior_baseline.md`](reports/prior_baseline.md),
-[`reports/reep_coverage.md`](reports/reep_coverage.md),
-[`reports/sample_validation.md`](reports/sample_validation.md) and
-[`reports/backfill_scale_test.md`](reports/backfill_scale_test.md).
-
-## Documentation
-
-| Document | Contents |
-|---|---|
-| [`docs/METHODOLOGY.md`](docs/METHODOLOGY.md) | Problem framing, target, learner, projection, splits, metrics, decision log |
-| [`docs/FEATURES.md`](docs/FEATURES.md) | Every feature, definition, window, leakage rule, ablation plan |
-| [`docs/FEATURE_AVAILABILITY.md`](docs/FEATURE_AVAILABILITY.md) | What FotMob can and cannot supply, by feature |
-| [`docs/DATA_SOURCES.md`](docs/DATA_SOURCES.md) | What works in 2026, coverage, rate limits, backfill plan |
-| [`docs/REEP.md`](docs/REEP.md) | Cross-provider match IDs and measured coverage |
-| [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md) | Offline vs online systems, hosting, reliability |
-| [`docs/ROADMAP.md`](docs/ROADMAP.md) | Phases and acceptance criteria |
+Rebuilding after an audit. Everything trained before 2026-12-08 used a leaky
+time axis and has been discarded. The data is fixed
+([`reports/time_axis_fix.md`](reports/time_axis_fix.md)); the ordered plan is
+[`docs/RESET_PLAN.md`](docs/RESET_PLAN.md). Feature availability on FotMob live
+is in [`docs/FEATURE_AVAILABILITY.md`](docs/FEATURE_AVAILABILITY.md).
 
 ## Quickstart
 
@@ -61,26 +46,22 @@ python3 -m wpm.cli fotmob-live
 ```
 src/wpm/
   config.py            leagues, paths, tuning constants
-  ingest/              fotmob, espn, football_data, statsbomb, http
+  ingest/              fotmob, football_data, http
   ratings/elo.py       match-level Elo with pre-match ratings
-  features/windows.py  fixed forward-window training rows
+  features/clock.py    the fixed 20-window grid and time remaining
+  features/windows.py  window-level training rows
+  features/market.py   de-vigged closing odds (benchmark only, never a feature)
+  eval/metrics.py      RPS, Brier, log loss, ECE
   cli.py               command line entry point
-docs/                  specification and plans
+scripts/               backfill, rebuild, validation and dataset builders
 data/                  gitignored; raw + processed data
 ```
 
 ## Data sources
 
-FotMob (live xG, shot maps), ESPN (fallback, shot coordinates), football-data.co.uk
-(results, odds), StatsBomb open data (event depth). See
-[`docs/DATA_SOURCES.md`](docs/DATA_SOURCES.md) for coverage and caveats.
+FotMob (events, shot maps, xG, announced added time; also the live source),
+football-data.co.uk (results, closing odds, Elo), REEP (cross-provider match
+IDs), WhoScored (event data, not yet in a model).
 
 Unofficial feeds are used for a personal/portfolio project with caching and
-attribution. Raw provider data is not redistributed. If this becomes a product,
-move to a licensed provider.
-
-## Evaluation
-
-Not yet implemented. Planned: walk-forward by season, RPS and Brier, ECE by
-15-minute bucket, calibration curves, and a comparison against the closing
-market at kickoff.
+attribution. Raw provider data is not redistributed.

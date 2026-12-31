@@ -33,6 +33,7 @@ STATUS = ROOT / "data" / "processed" / "backfill_status.csv"
 REQUIRED = {
     "match_id",
     "league",
+    "window_index",
     "window_start",
     "window_end",
     "team",
@@ -40,8 +41,11 @@ REQUIRED = {
     "is_home",
     "minute",
     "period",
+    "in_stoppage",
+    "announced_added",
+    "announced_missing",
+    "exposure_minutes",
     "minutes_remaining",
-    "effective_minutes_left",
     "score_diff",
     "total_goals",
     "goals_for",
@@ -62,6 +66,8 @@ REQUIRED = {
     "xg_window",
 }
 
+EXPECTED_ROWS = 40  # 20 fixed windows x 2 teams
+
 
 def main() -> int:
     coverage = pd.read_csv(COVERAGE)
@@ -80,6 +86,7 @@ def main() -> int:
     schemas: Counter = Counter()
     row_counts: Counter = Counter()
     duplicates: list[int] = []
+    bad_row_counts: list[tuple] = []
     target_mismatch: list[tuple] = []
     raw_missing: list[int] = []
     xg_nan = 0
@@ -95,8 +102,11 @@ def main() -> int:
         row_counts[len(frame)] += 1
         checked += 1
 
-        if frame.duplicated(subset=["match_id", "window_start", "team"]).any():
+        if frame.duplicated(subset=["match_id", "window_index", "team"]).any():
             duplicates.append(mid)
+
+        if len(frame) != EXPECTED_ROWS:
+            bad_row_counts.append((mid, len(frame)))
 
         if frame[["xg_for", "xg_against"]].isna().any().any():
             xg_nan += 1
@@ -151,6 +161,7 @@ def main() -> int:
     print(f"schema: {schema_count} unique | columns {len(only_schema)}")
     print(f"row counts: {dict(sorted(row_counts.items()))}")
     print(f"duplicates: {len(duplicates):,} files")
+    print(f"wrong row count: {len(bad_row_counts):,} files")
     print(f"awarded: {awarded:,} | other non-standard: {non_standard:,}")
     print(
         f"target reconciliation: {reconciled:,} / "
@@ -166,6 +177,7 @@ def main() -> int:
         and schema_count == 1
         and set(only_schema) == REQUIRED
         and not duplicates
+        and not bad_row_counts
         and not target_mismatch
         and xg_nan == 0
         and xg_negative == 0
@@ -178,6 +190,7 @@ def main() -> int:
             ("missing", missing[:5]),
             ("extra", extra[:5]),
             ("duplicates", duplicates[:5]),
+            ("bad_row_counts", bad_row_counts[:5]),
             ("target_mismatch", target_mismatch[:5]),
             ("raw_missing", raw_missing[:5]),
         ]:
