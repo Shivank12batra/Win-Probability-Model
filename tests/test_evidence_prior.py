@@ -158,6 +158,7 @@ def test_load_builds_alias_columns_and_mirrors_priors(tmp_path, monkeypatch):
     assert not any(col.startswith(("xtp_", "xgp_")) for col in plain.columns)
 
 
+@pytest.mark.skipif(not data.DATASET.exists(), reason="needs the training table")
 def test_priors_on_real_data():
     if not EVIDENCE_PRIOR_FILE.exists():
         pytest.skip("evidence_prior.json has not been fitted")
