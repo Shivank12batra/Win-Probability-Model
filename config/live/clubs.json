@@ -1,0 +1,22 @@
+{
+  "Arsenal": {"short": "ARS", "fotmob": "Arsenal", "whoscored": "Arsenal", "color": "#EF0107"},
+  "Aston Villa": {"short": "AVL", "fotmob": "Aston Villa", "whoscored": "Aston Villa", "color": "#7B003A"},
+  "Bournemouth": {"short": "BOU", "fotmob": "AFC Bournemouth", "whoscored": "Bournemouth", "color": "#DA291C"},
+  "Brentford": {"short": "BRE", "fotmob": "Brentford", "whoscored": "Brentford", "color": "#E30613"},
+  "Brighton": {"short": "BHA", "fotmob": "Brighton & Hove Albion", "whoscored": "Brighton", "color": "#0057B8"},
+  "Chelsea": {"short": "CHE", "fotmob": "Chelsea", "whoscored": "Chelsea", "color": "#034694"},
+  "Coventry": {"short": "COV", "fotmob": "Coventry City", "whoscored": "Coventry", "color": "#59CBE8"},
+  "Crystal Palace": {"short": "CRY", "fotmob": "Crystal Palace", "whoscored": "Crystal Palace", "color": "#1B458F"},
+  "Everton": {"short": "EVE", "fotmob": "Everton", "whoscored": "Everton", "color": "#003399"},
+  "Fulham": {"short": "FUL", "fotmob": "Fulham", "whoscored": "Fulham", "color": "#1A1A1A"},
+  "Hull": {"short": "HUL", "fotmob": "Hull City", "whoscored": "Hull", "color": "#F18A01"},
+  "Ipswich": {"short": "IPS", "fotmob": "Ipswich Town", "whoscored": "Ipswich", "color": "#3A64A3"},
+  "Leeds": {"short": "LEE", "fotmob": "Leeds United", "whoscored": "Leeds", "color": "#C9A227"},
+  "Liverpool": {"short": "LIV", "fotmob": "Liverpool", "whoscored": "Liverpool", "color": "#C8102E"},
+  "Man City": {"short": "MCI", "fotmob": "Manchester City", "whoscored": "Manchester City", "color": "#6CABDD"},
+  "Man United": {"short": "MUN", "fotmob": "Manchester United", "whoscored": "Manchester United", "color": "#DA291C"},
+  "Newcastle": {"short": "NEW", "fotmob": "Newcastle United", "whoscored": "Newcastle", "color": "#241F20"},
+  "Nott'm Forest": {"short": "NFO", "fotmob": "Nottingham Forest", "whoscored": "Nottingham Forest", "color": "#DD0000"},
+  "Sunderland": {"short": "SUN", "fotmob": "Sunderland", "whoscored": "Sunderland", "color": "#EB172B"},
+  "Tottenham": {"short": "TOT", "fotmob": "Tottenham Hotspur", "whoscored": "Tottenham", "color": "#132257"}
+}
