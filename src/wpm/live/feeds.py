@@ -1,8 +1,10 @@
-"""The two live feeds, read once a minute, turned into one ``Snapshot`` each.
+"""The live feeds, read once a minute, turned into one ``Snapshot`` each.
 
-FotMob gives clock, score, cards and added time: the same source the model was
-trained on. WhoScored gives the passes behind xT, and stands in for FotMob if
-that fails. No proxies: a refusal is an error for the caller to back off from.
+ESPN's public scoreboard gives clock, score and cards for every match in one
+request. WhoScored's match centre gives the passes behind xT, and stands in for
+ESPN if that fails. FotMob gives fixtures and results only: its pages are cached
+for ten minutes (seen on 31 Dec 2026), too slow for a live clock.
+No proxies: a refusal is an error for the caller to back off from.
 """
 
 from __future__ import annotations
@@ -10,23 +12,19 @@ from __future__ import annotations
 import json
 import re
 from dataclasses import dataclass, field
-from datetime import datetime, timezone
 from typing import Dict, List, Optional, Tuple
-from zoneinfo import ZoneInfo
 
 import numpy as np
 from curl_cffi import requests
 
 from ..features import clock, xt
-from ..features.windows import GOAL_TYPES, RED_CARD_TYPES, parse_events
-from ..ingest.fotmob import FotMob
 from .forecast import State
 from .ratings import Result, club
 
 FOTMOB = "https://www.fotmob.com"
 LEAGUE_PAGE = f"{FOTMOB}/leagues/47/matches/premier-league"
 WHOSCORED = "https://www.whoscored.com"
-FOTMOB_TZ = ZoneInfo("Europe/Oslo")  # half start times on the match page
+ESPN = "https://site.api.espn.com/apis/site/v2/sports/soccer/eng.1"
 _NEXT = re.compile(r'<script id="__NEXT_DATA__"[^>]*>(.*?)</script>', re.S)
 _CENTRE = re.compile(r"matchCentreData:\s*(\{.*?\}|null),\s*\n\s*matchCentreEventTypeJson", re.S)
 
@@ -39,7 +37,7 @@ class FeedError(RuntimeError):
 
 @dataclass
 class Event:
-    kind: str  # "goal" or "red"
+    kind: str  # "goal", "red", or "bench red" (shown to someone not playing)
     side: int  # 0 home, 1 away: the side that gets the goal / loses the player
     window: int
     label: str  # "45+2"
@@ -54,7 +52,6 @@ class Snapshot:
     clock: float = 0.0  # minutes played in the current half
     events: List[Event] = field(default_factory=list)
     announced: Dict[int, Optional[float]] = field(default_factory=lambda: {1: None, 2: None})
-    var_check: bool = False
     centre: Optional[dict] = None  # raw WhoScored match centre, for xT
 
     @property
@@ -105,12 +102,18 @@ def results(fixtures: List[dict], season: int = clock.SERVING_SEASON) -> List[Re
     return [Result(season, f["kickoff"], f["home"], f["away"], *f["score"]) for f in fixtures if f["finished"] and f["score"]]
 
 
-def fetch_fotmob(url: str, match_id: str) -> dict:
-    page = _next_data(url)
-    got = str(page["general"]["matchId"])
-    if got != str(match_id):  # one page serves every meeting of the two clubs
-        raise FeedError(f"FotMob page is for match {got}, wanted {match_id}")
-    return page
+def fetch_espn(date: str) -> Dict[Tuple[str, str], dict]:
+    """{(home, away): match} for ``YYYYMMDD``: every match in one request."""
+    out = {}
+    for e in _get(f"{ESPN}/scoreboard?dates={date}").json()["events"]:
+        teams = {t["homeAway"]: club(t["team"]["displayName"], "espn") for t in e["competitions"][0]["competitors"]}
+        out[teams["home"], teams["away"]] = e
+    return out
+
+
+def fetch_added_time(event_id: str) -> Dict[int, Optional[float]]:
+    """Announced added minutes per half, from ESPN's commentary."""
+    return read_added_time(_get(f"{ESPN}/summary?event={event_id}").json().get("commentary") or [])
 
 
 def whoscored_ids(date: str) -> Dict[Tuple[str, str], int]:
@@ -136,63 +139,71 @@ def whoscored_centre(html: str) -> Optional[dict]:
     return json.loads(m.group(1))
 
 
-# ------------------------------------------------------------------ FotMob
-def _fotmob_time(text: str) -> Optional[datetime]:
-    return datetime.strptime(text, "%d.%m.%Y %H:%M:%S").replace(tzinfo=FOTMOB_TZ) if text else None
+# -------------------------------------------------------------------- ESPN
+_ADDED = re.compile(r"announced (\d+) minutes? of added time", re.I)
+_CLOCK = re.compile(r"(\d+)'?(?:\+(\d+))?")
 
 
-def read_fotmob(page: dict, now: Optional[datetime] = None) -> Snapshot:
-    now = now or datetime.now(timezone.utc)
-    status = page["header"]["status"]
-    halfs = {k: _fotmob_time(v) for k, v in (status.get("halfs") or {}).items()}
-    start1, end1, start2 = (halfs.get(k) for k in ("firstHalfStarted", "firstHalfEnded", "secondHalfStarted"))
-    if status.get("cancelled"):
-        return Snapshot("fotmob", OFF)
-    if status.get("finished"):
-        state, since = DONE, None
-    elif start2:
-        state, since = SECOND, start2
-    elif end1:
-        state, since = HALF, None
-    elif start1:
-        state, since = FIRST, start1
-    elif status.get("started"):
-        raise FeedError("FotMob says started but gives no start time")
-    else:
-        return Snapshot("fotmob", PRE)
+def _minute(text: str) -> Tuple[int, int]:
+    m = _CLOCK.match(text or "")
+    if not m:
+        raise FeedError(f"cannot read the minute {text!r}")
+    return int(m.group(1)), int(m.group(2) or 0)
 
-    raw = (page["content"].get("matchFacts") or {}).get("events") or {}
-    raw = raw.get("events") or []
-    frame = FotMob().events_from_details(page)
-    snap = Snapshot(
-        "fotmob", state, max((now - since).total_seconds() / 60.0, 0.0) if since else 0.0,
-        announced=clock.announced_added_from_events(frame), var_check=bool(page.get("hasPendingVAR")),
-    )
-    if len(frame):
-        parsed = parse_events(frame)
-        for i, e in parsed.iterrows():
-            goal, red = e["type"] in GOAL_TYPES, e["type"] == "Card" and e["card"] in RED_CARD_TYPES and bool(e["on_pitch"])
-            if goal or red:
-                src = raw[i]
-                added = src.get("overloadTime")
-                snap.events.append(
-                    Event(
-                        "goal" if goal else "red", 0 if e["is_home"] else 1, int(e["window"]),
-                        f"{src['time']}+{added}" if added else str(src["time"]),
-                        src.get("nameStr") or (src.get("player") or {}).get("name") or "",
-                        "own goal" if src.get("ownGoal") else "pen" if src.get("goalDescription") == "Penalty" else "",
-                    )
-                )
-    shown = status.get("scoreStr")
-    if shown and [int(x) for x in shown.split("-")] != list(snap.score):
-        raise FeedError(f"FotMob score {shown} does not match its goal list {snap.score}")
+
+def read_added_time(commentary: List[dict]) -> Dict[int, Optional[float]]:
+    out: Dict[int, Optional[float]] = {1: None, 2: None}
+    for c in commentary:
+        m = _ADDED.search(c.get("text") or "")
+        if m and 0 < int(m.group(1)) <= clock.MAX_PLAUSIBLE_ADDED:
+            minute = _minute((c.get("time") or {}).get("displayValue"))[0]
+            out[1 if minute <= clock.FIRST_HALF_END else 2] = float(m.group(1))
+    return out
+
+
+def read_espn(event: dict) -> Snapshot:
+    kind, period = event["status"]["type"], event["status"].get("period") or 0
+    game = event["competitions"][0]
+    if kind["name"] in ("STATUS_POSTPONED", "STATUS_CANCELED", "STATUS_ABANDONED"):
+        return Snapshot("ESPN", OFF)
+    if kind["state"] == "pre":
+        return Snapshot("ESPN", PRE)
+    snap = Snapshot("ESPN", SECOND if period >= 2 else FIRST)
+    if kind["completed"]:
+        snap.status = DONE
+    elif kind["name"] == "STATUS_HALFTIME":
+        snap.status = HALF
+    elif kind["state"] != "in":
+        raise FeedError(f"unknown ESPN status {kind['name']}")
+    else:  # 19' is the 19th minute: 18.5 played, give or take half a minute
+        minute, extra = _minute(event["status"]["displayClock"])
+        base = clock.FIRST_HALF_END if snap.status == SECOND else 0
+        snap.clock = max(minute + extra - 0.5 - base, 0.0)
+    sides = {t["id"]: 0 if t["homeAway"] == "home" else 1 for t in game["competitors"]}
+    for d in game.get("details") or []:
+        goal = d["scoringPlay"] and not d.get("shootout")
+        if not goal and not d["redCard"]:
+            continue
+        minute, extra = _minute(d["clock"]["displayValue"])
+        people = d.get("athletesInvolved") or []
+        half = 1 if minute <= clock.FIRST_HALF_END else 2
+        snap.events.append(
+            Event(
+                "goal" if goal else "red" if people else "bench red", sides[d["team"]["id"]],
+                clock.event_window(half, minute, extra), f"{minute}+{extra}" if extra else str(minute),
+                people[0]["displayName"] if people else "", "own goal" if d["ownGoal"] else "pen" if d["penaltyKick"] else "",
+            )
+        )
+    shown = [int(t["score"]) for t in sorted(game["competitors"], key=lambda t: sides[t["id"]])]
+    if shown != list(snap.score):
+        raise FeedError(f"ESPN score {shown} does not match its goal list {snap.score}")
     return snap
 
 
 # --------------------------------------------------------------- WhoScored
 def read_whoscored(centre: Optional[dict]) -> Snapshot:
     if not centre or not centre.get("events"):
-        return Snapshot("whoscored", PRE)
+        return Snapshot("WhoScored", PRE)
     home_id = centre["home"]["teamId"]
     names = {int(k): v for k, v in centre.get("playerIdNameDictionary", {}).items()}
     order = sorted(range(len(centre["events"])), key=lambda i: _when(centre["events"][i]) + (i,))
@@ -221,19 +232,28 @@ def read_whoscored(centre: Optional[dict]) -> Snapshot:
             own = "OwnGoal" in tags
             out.append(Event("goal", 1 - side if own else side, w, _label(p, e["minute"]), names.get(player, ""), "own goal" if own else "pen" if "Penalty" in tags else ""))
         elif kind == "Card" and (e.get("cardType") or {}).get("displayName") in ("Red", "SecondYellow"):
-            if not known or player in playing:
-                out.append(Event("red", side, w, _label(p, e["minute"]), names.get(player, "")))
-                playing.discard(player)
+            on = not known or player in playing
+            out.append(Event("red" if on else "bench red", side, w, _label(p, e["minute"]), names.get(player, "")))
+            playing.discard(player)
     status = FIRST if period == 1 else SECOND
     if centre.get("statusCode") == 6 or "End" in seen[2]:
         status = DONE
     elif period == 1 and "End" in seen[1]:
         status = HALF
-    return Snapshot("whoscored", status, last, out, centre=centre)
+    return Snapshot("WhoScored", status, last, out, centre=centre)
 
 
 def _when(e: dict) -> tuple:
     return e["period"]["value"], e["minute"], e.get("second") or 0
+
+
+def without_bench_reds(main: Snapshot, passes: Snapshot) -> None:
+    """Drop from ``main`` the red cards WhoScored shows went to someone not playing."""
+    for bench in [e for e in passes.events if e.kind == "bench red"]:
+        for e in main.events:
+            if e.kind == "red" and e.side == bench.side and abs(int(e.label.split("+")[0]) - int(bench.label.split("+")[0])) <= 2:
+                e.kind = "bench red"
+                break
 
 
 def _label(period: int, minute: int) -> str:

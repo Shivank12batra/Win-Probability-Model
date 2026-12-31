@@ -1,61 +1,73 @@
-from datetime import datetime, timedelta, timezone
-
-import numpy as np
 import pytest
 
 from wpm.live import feeds, poller, ratings
 from wpm.live.feeds import DONE, FIRST, HALF, PRE, SECOND, Event, Snapshot
 
-KICKOFF = datetime(2027, 1, 2, 15, 0, 20, tzinfo=timezone.utc)
-at = lambda t: t.astimezone(feeds.FOTMOB_TZ).strftime("%d.%m.%Y %H:%M:%S")
+def match(shown, name="STATUS_FIRST_HALF", period=1, score=(0, 0), details=()):
+    state = "pre" if name == "STATUS_SCHEDULED" else "post" if name in ("STATUS_FULL_TIME", "STATUS_POSTPONED") else "in"
+    return {
+        "id": "1", "status": {"displayClock": shown, "period": period, "type": {"name": name, "state": state, "completed": name == "STATUS_FULL_TIME"}},
+        "competitions": [{"competitors": [{"id": "7", "homeAway": "home", "score": str(score[0])}, {"id": "8", "homeAway": "away", "score": str(score[1])}], "details": list(details)}],
+    }
 
 
-def page(events=(), score="0 - 0", **halfs):
-    status = {"started": bool(halfs), "finished": False, "cancelled": False, "scoreStr": score, "halfs": {k: at(v) for k, v in halfs.items()}}
-    lineup = {"homeTeam": {"starters": [{"id": 1}, {"id": 2}]}, "awayTeam": {"starters": [{"id": 11}]}}
-    return {"general": {"matchId": "9"}, "header": {"status": status}, "content": {"matchFacts": {"events": {"events": list(events)}}, "lineup": lineup}}
+def detail(shown, home, goal=True, own=False, who="A"):
+    return dict(
+        clock={"displayValue": shown}, team={"id": "7" if home else "8"}, scoringPlay=goal, redCard=not goal, ownGoal=own, penaltyKick=False,
+        athletesInvolved=[{"displayName": who}] if who else [],
+    )
 
 
-goal = lambda minute, home, added=None, own=None: {"type": "Goal", "time": minute, "overloadTime": added, "isHome": home, "nameStr": "A", "ownGoal": own}
-card = lambda minute, home, person, colour="Red": {"type": "Card", "time": minute, "isHome": home, "card": colour, "playerId": person}
+@pytest.mark.parametrize(
+    "shown,name,period,status,minutes,window",
+    [
+        ("0'", "STATUS_SCHEDULED", 0, PRE, 0, 0),
+        ("1'", "STATUS_FIRST_HALF", 1, FIRST, 0.5, 0),
+        ("13'", "STATUS_FIRST_HALF", 1, FIRST, 12.5, 2),
+        ("45'+3'", "STATUS_FIRST_HALF", 1, FIRST, 47.5, 9),
+        ("45'", "STATUS_HALFTIME", 1, HALF, 0, 10),
+        ("46'", "STATUS_SECOND_HALF", 2, SECOND, 0.5, 10),
+        ("90'+2'", "STATUS_SECOND_HALF", 2, SECOND, 46.5, 19),
+        ("90'+7'", "STATUS_FULL_TIME", 2, DONE, 0, None),
+        ("0'", "STATUS_POSTPONED", 0, feeds.OFF, 0, None),
+    ],
+)
+def test_the_clock(shown, name, period, status, minutes, window):
+    s = feeds.read_espn(match(shown, name, period))
+    assert (s.status, s.clock) == (status, minutes)
+    if window is not None:
+        assert feeds.to_state(s).window == window
 
 
-def test_clock_runs_from_the_real_kickoff():
-    s = feeds.read_fotmob(page(firstHalfStarted=KICKOFF), KICKOFF + timedelta(minutes=12, seconds=30))
-    assert (s.status, s.clock) == (FIRST, 12.5)
-    st = feeds.to_state(s)
-    assert (st.window, st.into) == (2, 2.5)
-
-
-def test_half_time_and_second_half():
-    halfs = dict(firstHalfStarted=KICKOFF, firstHalfEnded=KICKOFF + timedelta(minutes=48))
-    s = feeds.read_fotmob(page(**halfs), KICKOFF + timedelta(minutes=55))
-    assert s.status == HALF and feeds.to_state(s).window == 10
-    halfs["secondHalfStarted"] = KICKOFF + timedelta(minutes=63)
-    s = feeds.read_fotmob(page(**halfs), KICKOFF + timedelta(minutes=63 + 46))
-    st = feeds.to_state(s)
-    assert s.status == SECOND and st.window == 19 and st.into == pytest.approx(1)
-
-
-def test_goals_cards_and_added_time():
-    ev = [goal(12, True), goal(45, False, 2, True), card(50, True, 2), card(51, True, 77), card(52, False, 11, "YellowRed"), {"type": "AddedTime", "time": 90, "minutesAddedInput": 6}]
-    s = feeds.read_fotmob(page(ev, "1 - 1", firstHalfStarted=KICKOFF, firstHalfEnded=KICKOFF, secondHalfStarted=KICKOFF), KICKOFF + timedelta(minutes=47))
-    assert s.score == (1, 1)
-    assert s.reds == (1, 1)  # 77 was not on the pitch
+def test_goals_and_cards():
+    ev = [detail("12'", True), detail("45'+2'", False, own=True), detail("50'", True, False), detail("51'", True, False, who=None)]
+    s = feeds.read_espn(match("60'", "STATUS_SECOND_HALF", 2, (1, 1), ev))
+    assert s.score == (1, 1) and s.reds == (1, 0)  # a card with no player is a coach's
     assert [e.window for e in s.events if e.kind == "goal"] == [2, 9]
     assert s.events[1].label == "45+2" and s.events[1].note == "own goal"
-    assert feeds.to_state(s).announced == 6
+
+
+def test_a_red_whoscored_gives_to_the_bench_does_not_count():
+    s = feeds.read_espn(match("60'", "STATUS_SECOND_HALF", 2, (0, 0), [detail("50'", True, False), detail("58'", False, False)]))
+    feeds.without_bench_reds(s, Snapshot("w", SECOND, 14, [Event("bench red", 0, 10, "51")]))
+    assert s.reds == (0, 1)
 
 
 def test_overturned_events_just_disappear():
-    before = feeds.read_fotmob(page([goal(20, True), card(21, False, 11)], "1 - 0", firstHalfStarted=KICKOFF), KICKOFF + timedelta(minutes=22))
-    after = feeds.read_fotmob(page([], "0 - 0", firstHalfStarted=KICKOFF), KICKOFF + timedelta(minutes=24))
+    before = feeds.read_espn(match("22'", score=(1, 0), details=[detail("20'", True), detail("21'", False, False)]))
+    after = feeds.read_espn(match("24'"))
     assert (before.score, before.reds, after.score, after.reds) == ((1, 0), (0, 1), (0, 0), (0, 0))
 
 
-def test_a_half_updated_page_is_refused():
+def test_a_half_updated_score_is_refused():
     with pytest.raises(feeds.FeedError):
-        feeds.read_fotmob(page([], "1 - 0", firstHalfStarted=KICKOFF), KICKOFF + timedelta(minutes=5))
+        feeds.read_espn(match("5'", score=(1, 0)))
+
+
+def test_added_time_from_the_commentary():
+    say = lambda t, n: {"time": {"displayValue": t}, "text": f"Fourth official has announced {n} minutes of added time."}
+    assert feeds.read_added_time([say("45'", 8), say("90'+1'", 1)]) == {1: 8.0, 2: 1.0}
+    assert feeds.read_added_time([say("90'", 71)]) == {1: None, 2: None}
 
 
 def test_a_goal_stamped_ahead_of_the_clock_counts_now():
@@ -67,7 +79,7 @@ def test_a_goal_stamped_ahead_of_the_clock_counts_now():
 def test_unknown_club_stops():
     with pytest.raises(KeyError):
         ratings.club("Real Madrid", "fotmob")
-    for source in ("fotmob", "whoscored"):
+    for source in ("fotmob", "espn", "whoscored"):
         names = [c[source] for c in ratings.clubs().values()]
         assert len(names) == len(set(names)) == 20
 
@@ -113,6 +125,23 @@ def test_a_match_from_start_to_finish(job):
     assert xs == sorted(xs)
     job.update(FIXTURE, Snapshot("fotmob", FIRST, 3), None)  # a stale page cannot restart it
     assert d["status"] == DONE
+
+
+def test_whoscored_takes_over_when_the_main_feed_stops(job, monkeypatch):
+    now = [1000.0]
+    monkeypatch.setattr(poller.time, "time", lambda: now[0])
+    d = job.doc(FIXTURE)
+    job.update(FIXTURE, Snapshot("ESPN", FIRST, 10), Snapshot("WhoScored", FIRST, 10))
+    assert d["feed"] == "ESPN"
+    now[0] += 300  # same clock five minutes later
+    job.update(FIXTURE, Snapshot("ESPN", FIRST, 10), Snapshot("WhoScored", FIRST, 13))
+    assert d["feed"] == "WhoScored" and d["minute"] == "14"
+    job.update(FIXTURE, Snapshot("ESPN", FIRST, 11), Snapshot("WhoScored", FIRST, 16))
+    assert d["feed"] == "WhoScored"
+    job.update(FIXTURE, None, Snapshot("WhoScored", HALF, 47))
+    assert d["minute"] == "HT"
+    job.update(FIXTURE, Snapshot("ESPN", SECOND, 1), Snapshot("WhoScored", HALF, 47))
+    assert d["feed"] == "ESPN"
 
 
 def test_both_feeds_down_changes_nothing(job):

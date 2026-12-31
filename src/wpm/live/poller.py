@@ -119,7 +119,7 @@ def shares(p: Dict[str, float]) -> List[float]:
 class Poller:
     def __init__(self):
         (LIVE / "matches").mkdir(parents=True, exist_ok=True)
-        self.fotmob, self.whoscored = Source("FotMob"), Source("WhoScored")
+        self.fotmob, self.espn, self.whoscored = Source("FotMob"), Source("ESPN"), Source("WhoScored")
         self.fixtures: List[dict] = []
         self.fixtures_at = 0.0
         self.elo: Optional[ratings.Elo] = None
@@ -128,6 +128,8 @@ class Poller:
         self.docs: Dict[str, dict] = {}
         self.dirty: set = set()
         self.site_failures = 0
+        self.added: Dict[str, Dict[int, Optional[float]]] = {}
+        self.ticked: Dict[str, tuple] = {}
 
     # ------------------------------------------------------------- schedule
     def refresh_fixtures(self) -> None:
@@ -214,9 +216,12 @@ class Poller:
     # ----------------------------------------------------------------- live
     def update(self, f: dict, main: Optional[Snapshot], passes: Optional[Snapshot]) -> None:
         d = self.doc(f)
-        feed = "FotMob"
-        if main is None and passes is not None and passes.status != PRE:
-            main, feed = passes, "WhoScored"
+        if passes is not None and passes.status == PRE:
+            passes = None
+        if main is not None and passes is not None:
+            feeds.without_bench_reds(main, passes)
+        if passes is not None and (main is None or self.frozen(f["id"], main) or self.behind(main, passes)):
+            main = passes
         if main is None or d["status"] == DONE:
             return
         if main.status == OFF:
@@ -245,15 +250,39 @@ class Poller:
                 points.append([max(x, points[-1][0]), *point[1:]])
         else:
             points.append(point)
-        agree = passes is None or passes.status == PRE or tuple(passes.score) == tuple(main.score)
+        agree = passes is None or tuple(passes.score) == tuple(main.score)
         d.update(
             status=main.status, minute=m, score=score, reds=list(main.reds), now=p, xt=bool(usable) or main.status == DONE,
-            var=main.var_check, feed=feed, feeds_agree=agree, updated=iso(utc()),
-            events=[dict(kind=e.kind, side=e.side, minute=e.label, x=self.event_x(e), player=e.player, note=e.note) for e in main.events],
+            feed=main.source, feeds_agree=agree, updated=iso(utc()),
+            events=[dict(kind=e.kind, side=e.side, minute=e.label, x=self.event_x(e), player=e.player, note=e.note) for e in main.events if e.kind != "bench red"],
         )
         self.record(d, m, score, p, bool(usable))
         self.save(d)
         log(f"{f['home']} v {f['away']}", m, score, p, "xT" if usable else "no xT", "" if agree else "FEEDS DISAGREE")
+
+    def frozen(self, match_id: str, main: Snapshot) -> bool:
+        """True when the main clock has not moved for four minutes of play."""
+        now = (main.status, main.clock)
+        if self.ticked.get(match_id, (None,))[0] != now:
+            self.ticked[match_id] = (now, time.time())
+        return main.status in (FIRST, SECOND) and time.time() - self.ticked[match_id][1] > 240
+
+    @staticmethod
+    def behind(main: Snapshot, passes: Snapshot) -> bool:
+        order = {PRE: 0, FIRST: 1, HALF: 2, SECOND: 3, DONE: 4}
+        if main.status == OFF or main.status == DONE:
+            return False
+        if order[passes.status] != order[main.status]:
+            return order[passes.status] > order[main.status] + (passes.status != DONE)
+        return passes.clock - main.clock > STALE_PASSES
+
+    def added_time(self, f: dict, event: dict, main: Snapshot) -> None:
+        """Ask for the announced added time only while a half is in it."""
+        known = self.added.setdefault(f["id"], {1: None, 2: None})
+        half = 1 if main.status == FIRST else 2
+        if main.status in (FIRST, SECOND) and main.clock >= clock.FIRST_HALF_END and known[half] is None:
+            known.update({k: v for k, v in (self.espn.call(feeds.fetch_added_time, event["id"]) or {}).items() if v})
+        main.announced = dict(known)
 
     @staticmethod
     def event_x(e) -> float:
@@ -318,9 +347,16 @@ class Poller:
             self.finished(f) if f["finished"] else self.before_kickoff(f)
         ids = {f["id"]: self.whoscored_id(f) for f in watching}
 
-        def read_main(f):
-            page = self.fotmob.call(feeds.fetch_fotmob, f["url"], f["id"])
-            return None if page is None else self.read(feeds.read_fotmob, page)
+        def read_mains() -> List[Optional[Snapshot]]:
+            days = {d: self.espn.call(feeds.fetch_espn, d) or {} for d in {f["kickoff"][:10].replace("-", "") for f in watching}}
+            out = []
+            for f in watching:
+                event = days[f["kickoff"][:10].replace("-", "")].get((f["home"], f["away"]))
+                main = None if event is None else self.read(feeds.read_espn, event)
+                if main is not None:
+                    self.added_time(f, event, main)
+                out.append(main)
+            return out
 
         def read_passes(f):
             if not ids[f["id"]]:
@@ -330,7 +366,7 @@ class Poller:
 
         # One request at a time per site; the two sites side by side.
         with ThreadPoolExecutor(2) as pool:
-            mains, passes = pool.submit(lambda: [read_main(f) for f in watching]), pool.submit(lambda: [read_passes(f) for f in watching])
+            mains, passes = pool.submit(read_mains), pool.submit(lambda: [read_passes(f) for f in watching])
             mains, passes = mains.result(), passes.result()
         for f, m, w in zip(watching, mains, passes):
             try:
@@ -342,7 +378,7 @@ class Poller:
 
     # -------------------------------------------------------------- publish
     def board(self, shown: List[dict]) -> dict:
-        keys = ("id", "slug", "kickoff", "home", "away", "short", "status", "minute", "score", "reds", "now", "start", "xt", "var", "updated")
+        keys = ("id", "slug", "kickoff", "home", "away", "short", "status", "minute", "score", "reds", "now", "start", "xt", "updated")
         return dict(
             round=max((f["round"] for f in shown), default=None), at=iso(utc()), paused=(LIVE / "PAUSED").exists(),
             matches=[{k: d[k] for k in keys if k in d} for d in (self.doc(f) for f in shown)],

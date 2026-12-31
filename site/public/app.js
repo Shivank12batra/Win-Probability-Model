@@ -34,7 +34,7 @@ function state(m) {
   if (m.status === "pre") return Date.now() > Date.parse(m.kickoff) + 5 * 60000 ? "Waiting for kickoff" : clockTime(m.kickoff);
   if (m.status === "half") return "Half time";
   if (m.status === "done") return "Full time";
-  if (m.status === "off") return "Postponed";
+  if (m.status === "off") return "Called off";
   return m.minute + "′";
 }
 const isOld = (m) => LIVE.has(m.status) && minutesAgo(m.updated) > 10;
@@ -51,7 +51,7 @@ const reds = (n) => Array.from({ length: n || 0 }, () => el("span", { class: "re
 function card(m, paused) {
   const live = LIVE.has(m.status), started = live || m.status === "done";
   return el("a", { class: "match" + (isOld(m) ? " old" : ""), href: "/m/" + m.slug },
-    el("div", { class: "when" }, el("span", { class: live ? "on" : "" }, state(m)), live && m.xt === false && "xT missing", m.var && "VAR check", isOld(m) && "Updates stopped"),
+    el("div", { class: "when" }, el("span", { class: live ? "on" : "" }, state(m)), live && m.xt === false && "xT missing", isOld(m) && "Updates stopped"),
     [0, 1].map((i) => el("div", { class: "side" }, el("span", { class: "name" }, i ? m.away : m.home, reds(m.reds?.[i])), started && el("span", {}, String(m.score[i])))),
     m.status === "off" || (paused && live) ? null : m.status === "done" ? beforeLine(m) : bar(m));
 }
@@ -161,7 +161,6 @@ function match(m, paused) {
   if (paused && live) out.push(el("p", { class: "notice" }, "Live numbers are paused while we check something."));
   else if (live && minutesAgo(m.updated) > 10) out.push(el("p", { class: "notice" }, "Live updates have stopped. These numbers are out of date."));
   else if (live && minutesAgo(m.updated) > 3) out.push(el("p", { class: "notice" }, `No update for ${Math.floor(minutesAgo(m.updated))} minutes. These numbers may be behind.`));
-  if (live && m.var) out.push(el("p", { class: "notice" }, "VAR check in progress. The score may change."));
   if (live && m.xt === false) out.push(el("p", { class: "notice" }, "xT missing: we can’t see passes right now, so this uses only the score, time, red cards and team strength."));
   if (m.status !== "off" && !(paused && live)) {
     if (m.status !== "done") out.push(

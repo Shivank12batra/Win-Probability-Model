@@ -2,7 +2,7 @@
 
 Live win / draw / loss chances for every Premier League match, updated every minute.
 
-    FotMob (clock, score, cards) ─┐
+    ESPN (clock, score, cards) ───┐
                                   ├─> poller on the Mac ──> Cloudflare Worker + D1 ──> visitors
     WhoScored (passes, for xT) ───┘
 
@@ -31,8 +31,8 @@ Look at a replayed match in it: `PYTHONPATH=src:scripts python3 scripts/demo_sit
 
 ## Rules it follows
 
-- One request at a time per site, once a minute per match. After three refusals it waits longer each time. No proxies.
-- FotMob is the main feed, because the model was trained on it. WhoScored takes over if FotMob fails.
+- ESPN: one request a minute for all matches. WhoScored: one a minute per match, one at a time. FotMob: the fixture and result list only, because its pages can be ten minutes old. After three refusals it waits longer each time. No proxies.
+- ESPN is the main feed. WhoScored takes over if ESPN fails, or its clock stops for four minutes.
 - No pass events for four minutes: it switches to `models/formula_no_xt.json` and the page says "xT missing".
 - A match in play never shows 0% or 100%.
 - An unknown club name stops the update instead of guessing.
